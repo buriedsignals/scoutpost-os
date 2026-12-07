@@ -15,6 +15,7 @@ import {
 import { AuthError, ValidationError } from "../_shared/errors.ts";
 import { handleCors } from "../_shared/cors.ts";
 import { logEvent } from "../_shared/log.ts";
+import { operatorRecipients } from "../_shared/operator_recipients.ts";
 import {
   OPENROUTER_DEFAULT_CHAT_MODEL,
   openRouterExtract,
@@ -26,7 +27,6 @@ const MAX_SCOUTS = 5000;
 const MAX_CANDIDATES = 100;
 const MAX_SCOUTS_PER_CANDIDATE = 20;
 const RETENTION_MS = 180 * 24 * 60 * 60 * 1000;
-const DEFAULT_RECIPIENTS = "tom@buriedsignals.com";
 const EMAIL_FROM = "Scoutpost <alerts@scoutpost.ai>";
 
 const MODEL_SCHEMA: Record<string, unknown> = {
@@ -407,9 +407,7 @@ function requiredUuid(value: unknown): string {
 
 async function sendReviewDigest(ids: string[]): Promise<string | null> {
   const key = Deno.env.get("RESEND_API_KEY")?.trim();
-  const recipients = (Deno.env.get("ABUSE_REVIEW_RECIPIENTS") ??
-    Deno.env.get("ADMIN_EMAILS") ?? DEFAULT_RECIPIENTS)
-    .split(",").map((value) => value.trim()).filter(Boolean);
+  const recipients = operatorRecipients("ABUSE_REVIEW_RECIPIENTS", "ADMIN_EMAILS");
   if (!key || recipients.length === 0) return null;
 
   const response = await fetch("https://api.resend.com/emails", {

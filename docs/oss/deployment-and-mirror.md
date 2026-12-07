@@ -193,6 +193,8 @@ FIRECRAWL_API_KEY=
 # --- Email Notifications ---
 RESEND_API_KEY=
 RESEND_FROM_EMAIL=scouts@newsroom.org
+# Operator alerts and digests; nothing is sent when unset
+HEALTH_REPORT_RECIPIENTS=ops@newsroom.org
 
 # --- Social Media Scraping ---
 APIFY_API_TOKEN=

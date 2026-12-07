@@ -6,6 +6,7 @@ import { AuthError } from "../_shared/errors.ts";
 import { jsonError, jsonFromError, jsonOk } from "../_shared/responses.ts";
 import { getServiceClient, type SupabaseClient } from "../_shared/supabase.ts";
 import { logEvent } from "../_shared/log.ts";
+import { operatorRecipients } from "../_shared/operator_recipients.ts";
 import {
   DEFAULT_QUEUE_DELAY_MS,
   DEFAULT_SAMPLER_STALE_MS,
@@ -19,7 +20,6 @@ import {
 
 import { readCrawlerObservation } from "../_shared/crawler_health_observation.ts";
 
-const DEFAULT_RECIPIENTS = "tom@buriedsignals.com";
 const EMAIL_FROM = "Scoutpost <alerts@scoutpost.ai>";
 
 interface SamplerRow {
@@ -257,9 +257,18 @@ async function sendOperatorAlert(
     });
     return false;
   }
-  const recipients = (Deno.env.get("OPERATIONS_ALERT_RECIPIENTS") ??
-    Deno.env.get("HEALTH_REPORT_RECIPIENTS") ?? DEFAULT_RECIPIENTS)
-    .split(",").map((value) => value.trim()).filter(Boolean);
+  const recipients = operatorRecipients(
+    "OPERATIONS_ALERT_RECIPIENTS",
+    "HEALTH_REPORT_RECIPIENTS",
+  );
+  if (recipients.length === 0) {
+    logEvent({
+      level: "warn",
+      fn: "operations-monitor",
+      event: "operator_recipients_missing",
+    });
+    return false;
+  }
   const subject = operatorAlertSubject(activeIncidentCount);
   const rows = items.map(({ incident, transition }) =>
     `<li><strong>${escapeHtml(transition.toUpperCase())}: ${

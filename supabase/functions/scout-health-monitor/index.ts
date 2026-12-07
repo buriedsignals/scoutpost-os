@@ -22,8 +22,8 @@
  *     -> 200 { emailed: 0|1, paused_scouts: total, owners: N }
  *
  * Env:
- *   HEALTH_REPORT_RECIPIENTS — comma-separated operator emails
- *                              (default: tom@buriedsignals.com)
+ *   HEALTH_REPORT_RECIPIENTS — comma-separated operator emails; no digest is
+ *                              sent when unset
  *
  * Auth: shared service auth (X-Service-Key from cron, with service-role bearer
  *       fallback for operator tooling).
@@ -35,9 +35,9 @@ import { getServiceClient } from "../_shared/supabase.ts";
 import { jsonError, jsonFromError, jsonOk } from "../_shared/responses.ts";
 import { AuthError } from "../_shared/errors.ts";
 import { logEvent } from "../_shared/log.ts";
+import { operatorRecipients } from "../_shared/operator_recipients.ts";
 
 const EMAIL_FROM = "Scoutpost <alerts@scoutpost.ai>";
-const DEFAULT_RECIPIENTS = "tom@buriedsignals.com";
 
 interface PausedScout {
   id: string;
@@ -64,10 +64,7 @@ Deno.serve(async (req: Request): Promise<Response> => {
 
   const svc = getServiceClient();
   const resendKey = Deno.env.get("RESEND_API_KEY") ?? "";
-  const recipients = (Deno.env.get("HEALTH_REPORT_RECIPIENTS") ?? DEFAULT_RECIPIENTS)
-    .split(",")
-    .map((s) => s.trim())
-    .filter(Boolean);
+  const recipients = operatorRecipients("HEALTH_REPORT_RECIPIENTS");
 
   try {
     const { data: scouts, error } = await svc
@@ -118,11 +115,11 @@ Deno.serve(async (req: Request): Promise<Response> => {
       }
     }
 
-    if (!resendKey) {
+    if (!resendKey || recipients.length === 0) {
       logEvent({
         level: "warn",
         fn: "scout-health-monitor",
-        event: "resend_key_missing",
+        event: resendKey ? "operator_recipients_missing" : "resend_key_missing",
         paused_scouts: totalPaused,
         owners: grouped.size,
       });
