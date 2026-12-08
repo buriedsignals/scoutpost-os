@@ -112,6 +112,24 @@ Deno.test("PS-COVERAGE-001 partial or failed child coverage is never reported co
     }).coverageComplete,
     true,
   );
+  assertEquals(
+    summarizePageScoutCoverage({
+      childCandidates: 4,
+      childrenAttempted: 4,
+      childrenScraped: 3,
+      childrenFailed: 1,
+      skippedOversizedChildren: [
+        "https://example.test/all-posts",
+        "https://example.test/all-posts",
+      ],
+    }),
+    {
+      sourcesScraped: 4,
+      sourcesFailed: 1,
+      coverageComplete: false,
+      skippedOversizedChildren: ["https://example.test/all-posts"],
+    },
+  );
 });
 
 Deno.test("rotation does not depend on whether a child produced units", () => {

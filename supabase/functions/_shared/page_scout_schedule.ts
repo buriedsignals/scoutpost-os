@@ -148,17 +148,32 @@ export function summarizePageScoutCoverage(input: {
   childrenAttempted: number;
   childrenScraped: number;
   childrenFailed: number;
+  skippedOversizedChildren?: string[];
 }): {
   sourcesScraped: number;
   sourcesFailed: number;
   coverageComplete: boolean;
+  skippedOversizedChildren?: string[];
 } {
-  return {
+  const oversized = [...new Set(input.skippedOversizedChildren ?? [])].filter(
+    Boolean,
+  );
+  const summary: {
+    sourcesScraped: number;
+    sourcesFailed: number;
+    coverageComplete: boolean;
+    skippedOversizedChildren?: string[];
+  } = {
     sourcesScraped: 1 + input.childrenScraped,
     sourcesFailed: input.childrenFailed,
     coverageComplete: input.childrenAttempted === input.childCandidates &&
-      input.childrenFailed === 0,
+      input.childrenFailed === 0 &&
+      oversized.length === 0,
   };
+  if (oversized.length > 0) {
+    summary.skippedOversizedChildren = oversized;
+  }
+  return summary;
 }
 
 export function isInitialChildBaseline(input: {

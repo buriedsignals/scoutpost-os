@@ -75,10 +75,15 @@ import {
   buildPageContentDiff,
   isPageScoutContentTooLong,
   PAGE_SCOUT_CONTENT_TOO_LONG_MESSAGE,
+  PAGE_SCOUT_MAX_CONTENT_CHARS,
   type PageContentDiff,
   type PageResponseValidation,
   validatePageResponse,
 } from "../_shared/page_scout_change.ts";
+import {
+  evaluatePhaseBChild,
+  isLikelyArticleDocument,
+} from "../_shared/page_scout_subpage.ts";
 import {
   assertPageScoutReplayApproval,
   bindPageScoutNotificationMode,
@@ -113,7 +118,6 @@ import {
   extractSubpageLinksFromMarkdown,
   filterSubpageUrls,
   hasDeterministicListingSignal,
-  isLikelyArticleUrl,
   isStrictChildUrl,
   primaryContentHtml,
   primaryContentText,
@@ -1405,6 +1409,7 @@ async function runPipeline(
   let sourcesScraped = 1;
   let sourcesFailed = 0;
   let coverageComplete = childCandidates === 0;
+  let skippedOversizedChildren: string[] = [];
 
   // Hard gate: listing pages yield no Phase A units — full articles come via Phase B.
   const primaryUnits = hasCriteria
@@ -1470,10 +1475,12 @@ async function runPipeline(
         childrenAttempted: subpageResult.attempted,
         childrenScraped: subpageResult.scraped,
         childrenFailed: subpageResult.failed,
+        skippedOversizedChildren: subpageResult.skippedOversizedChildren,
       });
       sourcesScraped = coverage.sourcesScraped;
       sourcesFailed = coverage.sourcesFailed;
       coverageComplete = coverage.coverageComplete;
+      skippedOversizedChildren = coverage.skippedOversizedChildren ?? [];
       for (const statement of subpageResult.insertedStatements) {
         if (insertedStatements.length >= 3) break;
         insertedStatements.push(statement);
@@ -1515,6 +1522,7 @@ async function runPipeline(
         fresh: subpageResult.fresh,
         processed: subpageResult.processed,
         nested_listings_skipped: subpageResult.nestedListings,
+        oversized_children_skipped: subpageResult.skippedOversizedChildren.length,
         failed: subpageResult.failed,
         coverage_complete: coverageComplete,
         units_inserted: subpageResult.totalInserted,
@@ -1543,6 +1551,9 @@ async function runPipeline(
       sources_scraped: sourcesScraped,
       sources_failed: sourcesFailed,
       coverage_complete: coverageComplete,
+      ...(skippedOversizedChildren.length > 0
+        ? { skipped_oversized_children: skippedOversizedChildren }
+        : {}),
     },
   });
 
@@ -1635,51 +1646,6 @@ function withHeadlineFallback(
     entities: [],
     criteria_match: true,
   }];
-}
-
-function isLikelyArticleDocument(
-  markdown: string,
-  title: string | null,
-): boolean {
-  const clean = markdown
-    .replace(/\[[^\]]+\]\([^)]+\)/g, " ")
-    .replace(/https?:\/\/\S+/g, " ")
-    .replace(/[#*_>`~-]/g, " ")
-    .replace(/\s+/g, " ")
-    .trim();
-  const words = clean ? clean.split(/\s+/).length : 0;
-  const linkCount = (markdown.match(/\[[^\]]+\]\([^)]+\)/g) ?? []).length;
-  if (words >= 120) return true;
-  if (cleanTitle(title) && words >= 50 && linkCount <= 12) return true;
-  return false;
-}
-
-function looksLikeNavigationDocument(markdown: string): boolean {
-  const linkCount = (markdown.match(/\[[^\]]+\]\([^)]+\)/g) ?? []).length;
-  const wordCount = markdown.replace(/\[[^\]]+\]\([^)]+\)/g, " ")
-    .replace(/\s+/g, " ")
-    .trim()
-    .split(/\s+/)
-    .filter(Boolean).length;
-  return linkCount >= 10 && wordCount < 160;
-}
-
-function chooseSubpageSourceUrl(
-  scrapeSourceUrl: string | null | undefined,
-  requestedSubUrl: string,
-): string {
-  const source = scrapeSourceUrl?.trim();
-  return source || requestedSubUrl;
-}
-
-function normalizeComparableUrl(url: string): string | null {
-  try {
-    const parsed = new URL(url);
-    parsed.hash = "";
-    return parsed.toString().replace(/\/+$/, "");
-  } catch {
-    return null;
-  }
 }
 
 function normalizeUrlKey(url: string): string {
@@ -1871,6 +1837,7 @@ interface PhaseBResult {
   processed: number;
   nestedListings: number;
   failed: number;
+  skippedOversizedChildren: string[];
   totalInserted: number;
   totalMergedExisting: number;
   insertedStatements: string[];
@@ -1912,6 +1879,7 @@ async function runPhaseB(
   let processed = 0;
   let nestedListings = 0;
   let failed = 0;
+  const skippedOversizedChildren: string[] = [];
   const insertedStatements: string[] = [];
   let firstMatchedUrl: string | null = null;
   let firstMatchedTitle: string | null = null;
@@ -1959,8 +1927,12 @@ async function runPhaseB(
         ? await workflowTransport.scrape(subpageOptions, childStage(subUrl))
         : await scrapePrimaryPageResilient(subpageOptions);
 
-      const subpageValidation = validatePageResponse(subScrape);
-      if (!subpageValidation.valid) {
+      const decision = evaluatePhaseBChild({
+        rootUrl: scout.url,
+        requestedUrl: subUrl,
+        scrape: subScrape,
+      });
+      if (decision.action === "skip_invalid") {
         failed++;
         logEvent({
           level: "warn",
@@ -1968,25 +1940,11 @@ async function runPhaseB(
           event: "phase_b_target_error_status",
           scout_id: scout.id,
           requested_url: subUrl,
-          upstream_status: subScrape.status_code,
+          upstream_status: decision.statusCode,
         });
         continue;
       }
-      if (isPageScoutContentTooLong(subScrape.markdown)) {
-        throw new PageScoutCriteriaCoverageError(
-          PAGE_SCOUT_CONTENT_TOO_LONG_MESSAGE,
-        );
-      }
-      scraped++;
-      const chosenSubpageSourceUrl = chooseSubpageSourceUrl(
-        subScrape.source_url,
-        subUrl,
-      );
-      const subSourceUrl = normalizeComparableUrl(chosenSubpageSourceUrl) ??
-        chosenSubpageSourceUrl;
-      // Provider redirects are untrusted scope changes. Validate the effective
-      // URL before comparison, persistence, extraction, archiving, or alerting.
-      if (!isStrictChildUrl(subSourceUrl, scout.url)) {
+      if (decision.action === "skip_out_of_scope") {
         failed++;
         logEvent({
           level: "warn",
@@ -1994,48 +1952,47 @@ async function runPhaseB(
           event: "phase_b_effective_url_out_of_scope",
           scout_id: scout.id,
           requested_url: subUrl,
-          effective_url: subSourceUrl,
+          effective_url: decision.effectiveUrl,
         });
         continue;
       }
+      if (decision.action === "skip_navigation") {
+        nestedListings++;
+        logEvent({
+          level: "info",
+          fn: "scout-web-execute",
+          event: "phase_b_document_shape_skipped",
+          scout_id: scout.id,
+          url: subUrl,
+          reason: decision.reason,
+        });
+        continue;
+      }
+      if (decision.action === "skip_oversized") {
+        failed++;
+        if (!skippedOversizedChildren.includes(decision.effectiveUrl)) {
+          skippedOversizedChildren.push(decision.effectiveUrl);
+        }
+        logEvent({
+          level: "warn",
+          fn: "scout-web-execute",
+          event: "phase_b_child_too_long",
+          scout_id: scout.id,
+          requested_url: subUrl,
+          effective_url: decision.effectiveUrl,
+          char_count: decision.charCount,
+          limit_chars: PAGE_SCOUT_MAX_CONTENT_CHARS,
+        });
+        continue;
+      }
+      scraped++;
+      const subpageValidation = decision.validation;
+      const subSourceUrl = decision.effectiveUrl;
       const effectiveKey = normalizeUrlKey(subSourceUrl);
       if (processedEffectiveUrls.has(effectiveKey)) continue;
       processedEffectiveUrls.add(effectiveKey);
       const subSourceDomain = deriveSourceDomain(subSourceUrl);
       const subPublishedDate = sourcePublishedDate({ scrape: subScrape });
-      const deterministicArticle = isLikelyArticleUrl(subSourceUrl) ||
-        isLikelyArticleUrl(subUrl);
-      const articleDocument = isLikelyArticleDocument(
-        subScrape.markdown,
-        subScrape.title ?? null,
-      );
-      if (
-        !deterministicArticle && looksLikeNavigationDocument(subScrape.markdown)
-      ) {
-        nestedListings++;
-        logEvent({
-          level: "info",
-          fn: "scout-web-execute",
-          event: "phase_b_document_shape_skipped",
-          scout_id: scout.id,
-          url: subUrl,
-          reason: "navigation_shape",
-        });
-        continue;
-      }
-
-      if (!articleDocument && !deterministicArticle) {
-        nestedListings++;
-        logEvent({
-          level: "info",
-          fn: "scout-web-execute",
-          event: "phase_b_document_shape_skipped",
-          scout_id: scout.id,
-          url: subUrl,
-          reason: "no_article_body",
-        });
-        continue;
-      }
       effectiveUrls.push({ requested: subUrl, effective: subSourceUrl });
 
       const subCurrentComparison = webComparisonContent(subScrape);
@@ -2278,6 +2235,7 @@ async function runPhaseB(
     processed,
     nestedListings,
     failed,
+    skippedOversizedChildren,
     totalInserted,
     totalMergedExisting,
     insertedStatements,

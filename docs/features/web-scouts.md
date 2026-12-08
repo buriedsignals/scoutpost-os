@@ -103,7 +103,12 @@ Page Scouts accept up to **150,000 characters of normalized extracted Markdown**
 The existing canonicalizer removes technical noise and redundant whitespace
 before counting; raw HTML size is not the limit. Probe and creation return
 `page_too_long` above this threshold, before the preview model or baseline writes.
-Fresh root/child content and baseline initialization use the same limit.
+Fresh root content and baseline initialization fail explicitly above this limit.
+On index pages, a followed child above 150,000 characters is skipped rather than
+failing the entire run: it increments `sources_failed`, keeps
+`coverage_complete: false`, logs `phase_b_child_too_long`, and records the URL
+under `page_scout_coverage.skipped_oversized_children` so one growing archive
+link cannot auto-pause the scout.
 Historical captures remain intact and are not invalidated solely by size.
 
 Specific Criteria uses one complete comparison, with a **160,000-character
