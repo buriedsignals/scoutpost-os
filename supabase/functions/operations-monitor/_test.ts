@@ -154,3 +154,98 @@ Deno.test("partial recovery notification accounts for the deduplicated active re
   assertEquals(operatorAlertSubject(0), "✅ Scoutpost operations recovered");
   await response.body?.cancel();
 });
+
+Deno.test("idle noop vessel sampler heartbeat keeps vessel_sampler_health inactive", async () => {
+  const nowIso = new Date().toISOString();
+  const oldIso = new Date(Date.now() - 6 * 24 * 60 * 60_000).toISOString();
+  const writes: Record<string, unknown>[] = [];
+  const svc = {
+    from(table: string) {
+      const filters: Record<string, unknown> = {};
+      const query = {
+        error: null,
+        count: 0,
+        select: () => query,
+        in: () => query,
+        eq: (column: string, value: unknown) => {
+          filters[column] = value;
+          return query;
+        },
+        order: () => query,
+        limit: () => query,
+        maybeSingle: () => {
+          if (table !== "transport_sampler_runs") {
+            return Promise.resolve({ data: null, error: null });
+          }
+          if (filters.status === "succeeded") {
+            return Promise.resolve({
+              data: {
+                started_at: oldIso,
+                status: "succeeded",
+                error_code: null,
+              },
+              error: null,
+            });
+          }
+          if (
+            filters.status === "noop" &&
+            filters.error_code === "no_active_vessel_scouts"
+          ) {
+            return Promise.resolve({
+              data: {
+                started_at: nowIso,
+                status: "noop",
+                error_code: "no_active_vessel_scouts",
+              },
+              error: null,
+            });
+          }
+          return Promise.resolve({
+            data: {
+              started_at: nowIso,
+              status: "running",
+              error_code: null,
+            },
+            error: null,
+          });
+        },
+      };
+      return query;
+    },
+    rpc(name: string, args: Record<string, unknown> = {}) {
+      if (name === "crawler_operations_observation") {
+        return Promise.resolve({
+          data: {
+            ...observation(),
+            terminal_failed_recent: 0,
+            retrieval_failed_recent: 0,
+            retrieval_groups: [],
+          },
+          error: null,
+        });
+      }
+      if (name === "record_operator_incident") {
+        writes.push(args);
+        return Promise.resolve({
+          data: [{ should_notify: false, transition: "unchanged" }],
+          error: null,
+        });
+      }
+      return Promise.resolve({ data: null, error: null });
+    },
+  };
+  const response = await handleOperationsMonitor(
+    new Request("http://localhost", { method: "POST" }),
+    {
+      authorize: () => {},
+      serviceClient: () => svc as never,
+      send: () => Promise.resolve(true),
+    },
+  );
+  assertEquals(response.status, 200);
+  const vesselWrite = writes.find((row) =>
+    row.p_kind === "vessel_sampler_health"
+  );
+  assertEquals(vesselWrite?.p_active, false);
+  await response.body?.cancel();
+});

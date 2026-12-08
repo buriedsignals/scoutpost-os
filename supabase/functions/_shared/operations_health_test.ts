@@ -79,6 +79,56 @@ Deno.test("recent successful vessel sampler is healthy", () => {
   assertEquals(incident.active, false);
 });
 
+Deno.test("recent idle noop vessel sampler is healthy even with stale or missing success", () => {
+  const withOldSuccess = evaluateVesselSamplerIncident({
+    latestStartedAt: "2026-07-20T19:07:00Z",
+    latestStatus: "noop",
+    latestErrorCode: "no_active_vessel_scouts",
+    latestSuccessAt: "2026-07-14T19:07:00Z",
+    latestIdleAt: "2026-07-20T19:07:00Z",
+  }, NOW);
+  assertEquals(withOldSuccess.active, false);
+
+  const neverSucceeded = evaluateVesselSamplerIncident({
+    latestStartedAt: "2026-07-20T19:07:00Z",
+    latestStatus: "noop",
+    latestErrorCode: "no_active_vessel_scouts",
+    latestSuccessAt: null,
+    latestIdleAt: "2026-07-20T19:07:00Z",
+  }, NOW);
+  assertEquals(neverSucceeded.active, false);
+
+  // Brief in-progress run right after a healthy idle heartbeat must not flap.
+  const runningAfterIdle = evaluateVesselSamplerIncident({
+    latestStartedAt: "2026-07-20T19:59:59Z",
+    latestStatus: "running",
+    latestErrorCode: null,
+    latestSuccessAt: "2026-07-14T19:07:00Z",
+    latestIdleAt: "2026-07-20T19:07:00Z",
+  }, NOW);
+  assertEquals(runningAfterIdle.active, false);
+
+  // Stale idle heartbeat (cron stopped) or failure must still open an incident.
+  const staleIdle = evaluateVesselSamplerIncident({
+    latestStartedAt: "2026-07-20T18:00:00Z",
+    latestStatus: "noop",
+    latestErrorCode: "no_active_vessel_scouts",
+    latestSuccessAt: "2026-07-14T19:07:00Z",
+    latestIdleAt: "2026-07-20T18:00:00Z",
+  }, NOW);
+  assertEquals(staleIdle.active, true);
+  assertEquals(staleIdle.severity, "warning");
+
+  const failedAfterIdle = evaluateVesselSamplerIncident({
+    latestStartedAt: "2026-07-20T19:55:00Z",
+    latestStatus: "failed",
+    latestErrorCode: "vesselapi_timeout",
+    latestSuccessAt: "2026-07-14T19:07:00Z",
+    latestIdleAt: "2026-07-20T19:07:00Z",
+  }, NOW);
+  assertEquals(failedAfterIdle.active, true);
+});
+
 Deno.test("crawler workflow health opens on delay, expiry, or recent terminal failure", () => {
   const base = {
     dispatchEligible: 4,

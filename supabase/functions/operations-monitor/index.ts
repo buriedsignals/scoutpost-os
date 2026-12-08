@@ -144,14 +144,16 @@ async function collectIncidents(
     crawler,
     latestSampler,
     latestSuccess,
+    latestIdle,
   ] = await Promise.all([
     queueObservation(svc, "scout_dispatch_queue", ["queued"], ["leased"]),
     queueObservation(svc, "civic_extraction_queue", ["pending"], [
       "processing",
     ]),
     readCrawlerObservation(svc),
-    latestSamplerRow(svc, false),
-    latestSamplerRow(svc, true),
+    latestSamplerRow(svc, "any"),
+    latestSamplerRow(svc, "succeeded"),
+    latestSamplerRow(svc, "idle"),
   ]);
 
   return [
@@ -183,6 +185,7 @@ async function collectIncidents(
         latestStatus: latestSampler?.status ?? null,
         latestErrorCode: latestSampler?.error_code ?? null,
         latestSuccessAt: latestSuccess?.started_at ?? null,
+        latestIdleAt: latestIdle?.started_at ?? null,
       },
       now,
       samplerThreshold,
@@ -233,12 +236,19 @@ async function rowCount(
 
 async function latestSamplerRow(
   svc: SupabaseClient,
-  successfulOnly: boolean,
+  filter: "any" | "succeeded" | "idle",
 ): Promise<SamplerRow | null> {
   let query = svc.from("transport_sampler_runs")
     .select("started_at,status,error_code").eq("task", "ais")
     .order("started_at", { ascending: false }).limit(1);
-  if (successfulOnly) query = query.eq("status", "succeeded");
+  if (filter === "succeeded") {
+    query = query.eq("status", "succeeded");
+  } else if (filter === "idle") {
+    query = query.eq("status", "noop").eq(
+      "error_code",
+      "no_active_vessel_scouts",
+    );
+  }
   const { data, error } = await query.maybeSingle();
   if (error) throw new Error(error.message);
   return data as SamplerRow | null;

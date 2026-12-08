@@ -29,6 +29,7 @@ export interface VesselSamplerObservation {
   latestStatus: string | null;
   latestErrorCode: string | null;
   latestSuccessAt: string | null;
+  latestIdleAt?: string | null;
 }
 
 export interface CrawlerWorkflowObservation {
@@ -80,6 +81,17 @@ function ageMinutes(value: number | null): number | null {
   return value === null ? null : Math.floor(value / 60_000);
 }
 
+function newerIso(a: string | null, b: string | null): string | null {
+  const aMs = a ? Date.parse(a) : Number.NaN;
+  const bMs = b ? Date.parse(b) : Number.NaN;
+  const aOk = Number.isFinite(aMs);
+  const bOk = Number.isFinite(bMs);
+  if (aOk && bOk) return aMs >= bMs ? a : b;
+  if (aOk) return a;
+  if (bOk) return b;
+  return null;
+}
+
 export function evaluateQueueIncident(
   observation: QueueObservation,
   now = new Date(),
@@ -119,25 +131,43 @@ export function evaluateVesselSamplerIncident(
 ): OperationalIncident {
   const latestAgeMs = ageMs(now, observation.latestStartedAt);
   const successAgeMs = ageMs(now, observation.latestSuccessAt);
+  const effectiveIdleAt = observation.latestIdleAt !== undefined
+    ? observation.latestIdleAt
+    : observation.latestStatus === "noop" &&
+        observation.latestErrorCode === "no_active_vessel_scouts"
+    ? observation.latestStartedAt
+    : null;
+  const latestHealthyAt = newerIso(observation.latestSuccessAt, effectiveIdleAt);
+  const healthyAgeMs = ageMs(now, latestHealthyAt);
+  const idleHealthy = latestHealthyAt !== null &&
+    effectiveIdleAt !== null &&
+    latestHealthyAt === effectiveIdleAt &&
+    latestHealthyAt !== observation.latestSuccessAt;
   const latestFailed = observation.latestStatus === "failed";
   const missing = observation.latestStartedAt === null;
-  const stale = successAgeMs === null || successAgeMs >= staleMs;
+  const stale = healthyAgeMs === null || healthyAgeMs >= staleMs;
   const active = missing || latestFailed || stale;
   const severity =
-    missing || successAgeMs === null || successAgeMs >= staleMs * 2
+    missing || healthyAgeMs === null || healthyAgeMs >= staleMs * 2
       ? "critical"
       : "warning";
 
-  let summary = "VesselAPI sampler heartbeat is healthy";
+  let summary = idleHealthy
+    ? "VesselAPI sampler heartbeat is healthy (no active vessel scouts)"
+    : "VesselAPI sampler heartbeat is healthy";
   if (missing) summary = "No vessel sampler heartbeat exists";
   else if (latestFailed) {
     summary = `Latest vessel sampler failed (${
       observation.latestErrorCode ?? "unknown"
     })`;
   } else if (stale) {
-    summary = `Last successful vessel sampler is ${
-      ageMinutes(successAgeMs)
-    } minute(s) old`;
+    summary = idleHealthy
+      ? `Last idle vessel sampler heartbeat is ${
+        ageMinutes(healthyAgeMs)
+      } minute(s) old`
+      : `Last successful vessel sampler is ${
+        ageMinutes(healthyAgeMs)
+      } minute(s) old`;
   }
 
   return {
@@ -153,6 +183,9 @@ export function evaluateVesselSamplerIncident(
       latest_age_minutes: ageMinutes(latestAgeMs),
       latest_success_at: observation.latestSuccessAt,
       latest_success_age_minutes: ageMinutes(successAgeMs),
+      latest_idle_at: effectiveIdleAt,
+      latest_healthy_at: latestHealthyAt,
+      latest_healthy_age_minutes: ageMinutes(healthyAgeMs),
       stale_after_minutes: Math.floor(staleMs / 60_000),
     },
   };
