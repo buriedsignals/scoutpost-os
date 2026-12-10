@@ -13,7 +13,8 @@
  */
 
 import {
-  isCojournalistTeamEntitlement,
+  isScoutpostTeamEntitlement,
+  resolveTeamEntitlementSource,
   resolveTier,
 } from "../../supabase/functions/_shared/entitlements.ts";
 import {
@@ -58,7 +59,8 @@ function summarizeEntitlement(ent: MuckrockEntitlement) {
     slug: ent.slug ?? null,
     resources: ent.resources ?? {},
     update_on: ent.update_on ?? null,
-    cojournalist_team_match: isCojournalistTeamEntitlement(ent),
+    team_entitlement_source: resolveTeamEntitlementSource(ent),
+    scoutpost_team_match: isScoutpostTeamEntitlement(ent),
   };
 }
 
@@ -99,8 +101,8 @@ async function main(): Promise<void> {
       {
         kind: "organization",
         organization: summarizeOrg(org),
-        has_cojournalist_team_entitlement: entitlements.some(
-          isCojournalistTeamEntitlement,
+        has_scoutpost_team_entitlement: entitlements.some(
+          isScoutpostTeamEntitlement,
         ),
       },
       null,
